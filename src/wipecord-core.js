@@ -117,6 +117,17 @@ function messageHasLink(message) {
   return Array.isArray(message.embeds) && message.embeds.some(embed => embed && typeof embed.url === 'string' && embed.url);
 }
 
+function validMessage(message) {
+  return [message?.id, message?.channel_id].every(id =>
+    typeof id === 'string' && id === id.trim() && isSnowflake(id));
+}
+
+function searchHit(group) {
+  const rows = Array.isArray(group) ? group : [group];
+  if (rows.length === 1 && rows[0]?.hit === undefined) return rows[0];
+  return rows.find(message => message?.hit === true);
+}
+
 function matchesHistoryFilters(message, options) {
   if (!/^\d+$/.test(message.id)) return false;
   const id = BigInt(message.id);
@@ -167,7 +178,7 @@ class WipecordCore {
     emptyPageRetries: 3, // Times to re-check an empty page before believing the channel is done
     jobDelay: 10000, // Delay between channels when running a batch
     askForConfirmation: true,
-    debug: false, // Dump raw API payloads to the browser console
+    debug: false, // Log aggregate filter counts only
   };
 
   state = {
@@ -184,7 +195,6 @@ class WipecordCore {
     historyValidated: false,
     historyScanned: 0,
 
-    _searchResponse: null,
     _pageMessages: [], // every message that advances the cursor, including non-matches
     _messagesToDelete: [],
     _skippedMessages: [],
@@ -233,7 +243,6 @@ class WipecordCore {
       historyValidated: false,
       historyScanned: 0,
 
-      _searchResponse: null,
       _pageMessages: [],
       _messagesToDelete: [],
       _skippedMessages: [],
@@ -601,8 +610,8 @@ class WipecordCore {
       this.updatePace('search', resp);
       this.relax('search');
 
-      if (!json || (json.type !== 1 && json.type !== 3)) {
-        log.warn('Skipping this archive entry because it is not a DM or group DM.');
+      if (!json || json.id !== this.options.channelId || (json.type !== 1 && json.type !== 3)) {
+        log.warn('Skipping this target because Discord did not confirm the selected DM or group DM.');
         this.#report?.end('error');
         return false;
       }
@@ -671,7 +680,7 @@ class WipecordCore {
       this.updatePace('search', resp);
       this.relax('search');
 
-      if (!Array.isArray(json)) {
+      if (!Array.isArray(json) || !json.every(message => validMessage(message) && message.channel_id === this.options.channelId)) {
         throw new WipecordError('Discord returned an unexpected history response. This target cannot continue safely. Refresh Discord and update Wipecord before retrying; report the problem if it persists.');
       }
       const rawMessages = json;
@@ -684,10 +693,7 @@ class WipecordCore {
         if (messages.length !== rawMessages.length) this.state.historyDone = true;
       }
 
-      const data = { _history: true, total_results: 0, messages };
-      this.state._searchResponse = data;
-      if (this.options.debug) console.log(PREFIX, 'history', data);
-      return data;
+      return { _history: true, total_results: 0, messages };
     }
 
     throw new WipecordError(exhaustedRetries('read conversation history', MAX_SEARCH_ATTEMPTS));
@@ -773,18 +779,19 @@ class WipecordCore {
       this.updatePace('search', resp);
       this.relax('search');
 
-      const validMessage = message => message && typeof message === 'object'
-        && typeof message.id === 'string' && isSnowflake(message.id)
-        && typeof message.channel_id === 'string' && isSnowflake(message.channel_id);
-      const validGroups = Array.isArray(json?.messages) && json.messages.every(group =>
-        Array.isArray(group) ? group.length > 0 && group.every(validMessage) : validMessage(group));
+      const { authorId, channelId, guildId } = this.options;
+      const validGroups = Array.isArray(json?.messages) && json.messages.every(group => {
+        if (Array.isArray(group) && !group.every(validMessage)) return false;
+        const hit = searchHit(group);
+        return validMessage(hit)
+          && (!authorId || hit.author?.id === authorId)
+          && (!channelId || hit.channel_id === channelId)
+          && (hit.guild_id === undefined || hit.guild_id === guildId);
+      });
       if (!json || !Number.isSafeInteger(json.total_results) || json.total_results < 0 || !validGroups) {
         throw new WipecordError('Discord returned an unexpected search response. This target cannot continue safely. Refresh Discord and update Wipecord before retrying; report the problem if it persists.');
       }
-      const data = json;
-      this.state._searchResponse = data;
-      if (this.options.debug) console.log(PREFIX, 'search', data);
-      return data;
+      return { total_results: json.total_results, messages: json.messages };
     }
 
     throw new WipecordError(exhaustedRetries('search messages', MAX_SEARCH_ATTEMPTS));
@@ -801,10 +808,7 @@ class WipecordCore {
     // Search hits may be wrapped in conversation arrays; history rows are not.
     const groups = Array.isArray(data.messages) ? data.messages : [];
     const discoveredMessages = groups
-      .map(group => {
-        if (!Array.isArray(group)) return group;
-        return group.find(message => message.hit === true) || (group.length === 1 ? group[0] : null);
-      })
+      .map(group => historyPage ? group : searchHit(group))
       .filter(message => message && message.id);
 
     this.state._pageMessages = discoveredMessages;
@@ -833,7 +837,7 @@ class WipecordCore {
     this.state._messagesToDelete = messagesToDelete;
     this.state._skippedMessages = skippedMessages;
 
-    if (this.options.debug) console.log(PREFIX, 'filterResponse', { toDelete: messagesToDelete.length, skipped: skippedMessages.length, cursorId: this.state.cursorId });
+    if (this.options.debug) console.log(PREFIX, 'filterResponse', { toDelete: messagesToDelete.length, skipped: skippedMessages.length });
   }
 
   async deleteMessagesFromList() {

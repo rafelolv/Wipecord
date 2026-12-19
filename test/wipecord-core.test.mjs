@@ -849,3 +849,72 @@ test('confirmation uses a bounded sample rather than formatting the complete cle
     assert.equal(await core.confirm(), false);
   } finally { restoreConsole(); }
 });
+
+test('rejects an entire page before confirmation if a result falls outside the target', async () => {
+  const restore = muteConsole();
+  const authorId = '33333333333333333';
+  const other = '55555555555555555';
+  const row = historyMessage('90000000000000000', authorId, 'synthetic');
+  try {
+    for (const [privateChat, invalid] of [
+      [true, { ...row, channel_id: other }],
+      [true, { ...row, id: 'invalid' }],
+      [true, null],
+      [false, { ...row, channel_id: other }],
+      [false, { ...row, guild_id: other }],
+      [false, { ...row, author: { id: other } }],
+      [false, { ...row, hit: false }],
+      [false, [{ ...row, hit: false }]],
+    ]) {
+      const core = errorTestCore();
+      core.options.authorId = authorId;
+      if (privateChat) core.options.guildId = '@me';
+      let requests = 0;
+      core.request = async () => {
+        requests++;
+        return jsonResponse(200, privateChat ? [row, invalid] : { total_results: 2, messages: [[row], invalid] });
+      };
+      core.onConfirm = () => assert.fail('Unexpected confirmation');
+      await assert.rejects(core.run(), /unexpected (history|search) response/);
+      assert.equal(requests, 1);
+      assert.equal(core.report.reason, 'error');
+    }
+  } finally { restore(); }
+});
+
+test('a different DM in the channel response prevents history access', async () => {
+  const restore = muteConsole();
+  try {
+    const core = errorTestCore();
+    core.state.historyValidated = false;
+    core.options.guildId = '@me';
+    core.options.authorId = '33333333333333333';
+    let requests = 0;
+    core.request = async () => {
+      requests++;
+      return jsonResponse(200, { id: '55555555555555555', type: 1 });
+    };
+    await core.run();
+    assert.equal(requests, 1);
+    assert.equal(core.report.reason, 'error');
+  } finally { restore(); }
+});
+
+test('debug output contains only counts and search context never becomes a hit', async () => {
+  const restore = muteConsole();
+  const logs = [];
+  console.log = (...args) => logs.push(args);
+  try {
+    const core = errorTestCore();
+    core.options.debug = true;
+    core.options.authorId = '33333333333333333';
+    const hit = historyMessage('90000000000000000', core.options.authorId, 'synthetic', { hit: true });
+    const context = historyMessage('80000000000000000', '55555555555555555', 'context', { hit: false });
+    core.request = async () => jsonResponse(200, { total_results: 1, messages: [[context, hit]] });
+    core.filterResponse(await core.search());
+    assert.deepEqual(core.state._messagesToDelete, [hit]);
+    core.request = async () => jsonResponse(200, [hit]);
+    await core.history();
+    assert.deepEqual(logs, [['[WIPECORD]', 'filterResponse', { toDelete: 1, skipped: 0 }]]);
+  } finally { restore(); }
+});

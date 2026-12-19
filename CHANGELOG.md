@@ -2,10 +2,16 @@
 
 ## Unreleased
 
+- Stop a private cleanup if Discord returns a different conversation or malformed message IDs.
+- Reject search results that contradict the selected author, channel or server.
+- Prevent search context marked as a non-match from entering the deletion queue.
+- Limit debug console output to counts so it no longer exposes raw responses or pagination IDs.
 - Send only concise Changes bullets to Firefox Add-ons and enforce Mozilla's 3000-character release-notes limit before uploading a package.
 - Identify the failed AMO request stage and distinguish a notes-update failure from package submission failure.
 
-- Validation: `npm run check` passed lint, 44 mocked tests, artifact checks and deterministic packages; Mozilla reported zero errors, warnings and notices. Publication tests cover oversized full documents, exact submitted summaries and rejection of empty or oversized summaries before API access.
+- Validation: `npm run check` passed lint, 47 automated tests, artifact checks and deterministic packages; Mozilla reported zero errors, warnings and notices. Publication tests cover oversized full documents, exact submitted summaries and rejection of empty or oversized summaries before API access.
+- Browser validation passed for the userscript in Chrome 158.0.8127.107 and the extensions in Chrome 158.0.8127.107 and Firefox 161.0.1 using temporary profiles and simulated API responses.
+- Live Discord compatibility and real message deletion remain unverified.
 - Limits: the maintainer confirmed 1.6.3 appeared on AMO; its historical job failed during the final notes update. No package was resubmitted or historical release notes rewritten for this correction.
 
 ## 1.6.3 — 2026-10-15
