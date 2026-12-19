@@ -31,7 +31,7 @@ export async function publishFirefox({ issuer, secret, version, addon, source, n
   const releaseNotes = firefoxReleaseNotes(notes);
   const listing = `addons/addon/${encodeURIComponent(GUID)}/`;
   const versionPath = `${listing}versions/${version}/`;
-  async function request(path, method = 'GET', body, allowMissing = false, stage = 'request') {
+  async function request(stage, path, method = 'GET', body, allowMissing = false) {
     let response;
     try {
       response = await fetchAPI(`${API}${path}`, {
@@ -40,27 +40,27 @@ export async function publishFirefox({ issuer, secret, version, addon, source, n
       });
     } catch {
       // Request errors and response bodies may contain credentials; never print them.
-      throw new Error('AMO request failed or timed out. Inspect the Developer Hub before retrying; a submission may have succeeded.');
+      throw new Error(`AMO request failed or timed out during ${stage}. Inspect the Developer Hub before retrying; a submission may have succeeded.`);
     }
     if (allowMissing && response.status === 404) return null;
     if (!response.ok) throw new Error(`AMO returned HTTP ${response.status} during ${stage}. Inspect the Developer Hub before retrying; never replace a published version.`);
-    try { return await response.json(); } catch { throw new Error('AMO returned an unreadable response. Inspect the Developer Hub before retrying.'); }
+    try { return await response.json(); } catch { throw new Error(`AMO returned an unreadable response during ${stage}. Inspect the Developer Hub before retrying.`); }
   }
-  const existingAddon = await request(listing);
+  const existingAddon = await request('listing lookup', listing);
   if (existingAddon.guid !== GUID || existingAddon.slug !== 'wipecord') throw new Error('AMO listing identity does not match Wipecord.');
-  if (await request(versionPath, 'GET', undefined, true)) {
+  if (await request('version lookup', versionPath, 'GET', undefined, true)) {
     throw new Error('This version already exists on AMO. Inspect its package, source and notes in the Developer Hub; no files were replaced.');
   }
   const upload = new FormData();
   upload.set('channel', 'listed');
   upload.set('upload', new Blob([addon], { type: 'application/zip' }), `wipecord-firefox-${version}.zip`);
-  let result = await request('addons/upload/', 'POST', upload);
+  let result = await request('package upload', 'addons/upload/', 'POST', upload);
   // AMO serializes UUIDs as 32 hexadecimal characters; also accept canonical UUIDs.
   if (typeof result.uuid !== 'string' || !/^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.test(result.uuid)) throw new Error('AMO returned an invalid upload identifier.');
   const uuid = result.uuid;
   for (let attempt = 0; !result.processed && attempt < 60; attempt++) {
     await sleep(10000);
-    result = await request(`addons/upload/${uuid}/`);
+    result = await request('upload validation', `addons/upload/${uuid}/`);
   }
   if (!result.processed) throw new Error('AMO validation timed out. No version was created; retry the failed job.');
   if (!result.valid || result.version !== version || result.channel !== 'listed' || result.submitted) {
@@ -70,10 +70,10 @@ export async function publishFirefox({ issuer, secret, version, addon, source, n
   submission.set('upload', uuid);
   submission.set('source', new Blob([source], { type: 'application/zip' }), `wipecord-firefox-source-${version}.zip`);
   submission.set('approval_notes', 'Source includes reproduction instructions in docs/FIREFOX-PUBLISHING.md. Use Node.js 24, npm ci and npm run build:extensions. The userscript is bundled byte-for-byte in both browser packages. All executable code is included locally.');
-  const created = await request(`${listing}versions/`, 'POST', submission, false, 'version creation');
+  const created = await request('version creation', `${listing}versions/`, 'POST', submission);
   if (created.version !== version || created.channel !== 'listed') throw new Error('Unexpected AMO submission result. Inspect the Developer Hub before retrying.');
   // AMO requires multipart source and translated release notes in separate requests.
-  await request(versionPath, 'PATCH', JSON.stringify({ release_notes: { 'en-US': releaseNotes } }), false, 'release notes update (the package was already submitted)');
+  await request('release notes update (the package was already submitted)', versionPath, 'PATCH', JSON.stringify({ release_notes: { 'en-US': releaseNotes } }));
   return `Firefox ${version} submitted to AMO with source and release notes. Mozilla review/signing may still be pending. Check https://addons.mozilla.org/en-US/developers/addon/wipecord/versions`;
 }
 

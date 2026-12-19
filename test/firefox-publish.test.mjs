@@ -172,3 +172,18 @@ test('reviewer archive includes tracked build inputs and excludes local files an
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+test('AMO 403 identifies each stage and stops without retrying', async () => {
+  const pending = { data: { uuid, processed: false } };
+  const created = { data: { version: input.version, channel: 'listed' } };
+  const sequence = [listing, missing, pending, { data: validated }, created];
+  const stages = ['listing lookup', 'version lookup', 'package upload', 'upload validation',
+    'version creation', 'release notes update (the package was already submitted)'];
+  for (const [index, stage] of stages.entries()) {
+    const mock = api([...sequence.slice(0, index), { status: 403 }]);
+    await assert.rejects(publishFirefox({ ...input, fetchAPI: mock.fetchAPI }), {
+      message: `AMO returned HTTP 403 during ${stage}. Inspect the Developer Hub before retrying; never replace a published version.`,
+    });
+    assert.equal(mock.calls.length, index + 1);
+  }
+});
