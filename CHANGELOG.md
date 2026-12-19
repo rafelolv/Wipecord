@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.4 — 2026-12-19
 
 - Stop a private cleanup if Discord returns a different conversation or malformed message IDs.
 - Reject search results that contradict the selected author, channel or server.
